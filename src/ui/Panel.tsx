@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { MIN_WALL, type ReliefParams, type WeaveParams } from '../core/types';
+import { sampleUrl } from '../samples';
 import { useStudio } from '../store';
 import { geometry } from '../worker/client';
 
@@ -59,8 +60,8 @@ export function Panel() {
 
       <Section title="模型">
         <div className="buttons">
-          <button onClick={() => s.loadUrl('/samples/bottom.obj', 'bottom.obj').catch(fail)}>示例：底框</button>
-          <button onClick={() => s.loadUrl('/samples/top.obj', 'top.obj').catch(fail)}>示例：上盖</button>
+          <button onClick={() => s.loadUrl(sampleUrl('bottom.obj'), 'bottom.obj').catch(fail)}>示例：底框</button>
+          <button onClick={() => s.loadUrl(sampleUrl('top.obj'), 'top.obj').catch(fail)}>示例：上盖</button>
         </div>
         <input
           type="file"

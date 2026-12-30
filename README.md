@@ -9,6 +9,8 @@ npm test
 npm run build
 ```
 
+在线版本：https://qop3.github.io/frame_studio/ （推送到 `main` 后由 GitHub Actions 自动测试并发布）
+
 ## 预览与输出
 
 | | 碳纤维效果（点按钮渲染） | 实体外形（默认视图） |
