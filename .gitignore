@@ -1,0 +1,6 @@
+node_modules
+dist
+# Generated and original model files stay local; the app uses public/samples
+/exports
+/*.obj
+/*.stl
