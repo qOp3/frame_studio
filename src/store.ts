@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { outerSideRegions } from './core/segment';
+import { outerSideRegions, topRegions } from './core/segment';
 import type { BakedBody, Model, ReliefParams, WeaveParams } from './core/types';
 import { geometry } from './worker/client';
 
@@ -9,6 +9,8 @@ export interface Look {
   /** Strength of the clear lacquer, 0..1. */
   gloss: number;
 }
+
+export type Preset = 'sides+top' | 'sides' | 'top';
 
 interface State {
   model: Model | null;
@@ -30,7 +32,7 @@ interface State {
   load(fileName: string, data: ArrayBuffer): Promise<void>;
   loadUrl(url: string, name: string): Promise<void>;
   toggleRegion(body: number, region: number): void;
-  selectOuterSides(): void;
+  selectPreset(preset: Preset): void;
   clearSelection(): void;
   toggleBody(body: number): void;
   setWeave(patch: Partial<WeaveParams>): void;
@@ -40,7 +42,7 @@ interface State {
 }
 
 /** The glass panels are thin plates; only the thickest body gets a texture by default. */
-function defaultSelection(model: Model) {
+function presetSelection(model: Model, preset: Preset) {
   const height = model.bodies.map(({ positions }) => {
     let min = Infinity;
     let max = -Infinity;
@@ -51,7 +53,11 @@ function defaultSelection(model: Model) {
     return max - min;
   });
   const frame = height.indexOf(Math.max(...height));
-  return model.bodies.map((body, i) => (i === frame ? outerSideRegions(body) : []));
+  return model.bodies.map((body, i) =>
+    i === frame
+      ? [...(preset !== 'top' ? outerSideRegions(body) : []), ...(preset !== 'sides' ? topRegions(body) : [])]
+      : [],
+  );
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -105,7 +111,7 @@ export const useStudio = create<State>((set, get) => {
       set({ busy: '正在解析模型…', error: null });
       try {
         const model = await geometry.importModel(fileName, data);
-        change({ model, selection: defaultSelection(model), hidden: model.bodies.map(() => false), baked: null });
+        change({ model, selection: presetSelection(model, 'sides+top'), hidden: model.bodies.map(() => false), baked: null });
       } catch (e) {
         set({ error: message(e), busy: null });
       }
@@ -122,9 +128,9 @@ export const useStudio = create<State>((set, get) => {
         ),
       });
     },
-    selectOuterSides() {
+    selectPreset(preset) {
       const { model } = get();
-      if (model) change({ selection: defaultSelection(model) });
+      if (model) change({ selection: presetSelection(model, preset) });
     },
     clearSelection: () => change({ selection: get().selection.map(() => []) }),
     toggleBody: (body) => set(({ hidden }) => ({ hidden: hidden.map((h, i) => (i === body ? !h : h)) })),

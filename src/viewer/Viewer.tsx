@@ -55,9 +55,17 @@ export function Viewer() {
   return (
     <Canvas camera={{ position: [190, -210, 120], up: [0, 0, 1], fov: 30, near: 1, far: 5000 }} dpr={[1, 2]}>
       <color attach="background" args={['#1b1d21']} />
-      <directionalLight position={[150, -200, 250]} intensity={1.5} />
+      {/* The shape view is lit from low down, so that grooves cast visible shading on the flat top too. */}
+      {view === 'shape' ? (
+        <>
+          <directionalLight position={[220, -260, 110]} intensity={3} />
+          <directionalLight position={[-250, 120, 90]} intensity={0.8} />
+        </>
+      ) : (
+        <directionalLight position={[150, -200, 250]} intensity={1.5} />
+      )}
       {/* Studio softboxes, built locally so nothing is fetched from a CDN. */}
-      <Environment resolution={256} frames={1}>
+      <Environment resolution={256} frames={1} environmentIntensity={view === 'shape' ? 0.3 : 1}>
         <color attach="background" args={['#30343b']} />
         <Lightformer intensity={5} position={[0, 0, 6]} scale={[8, 3, 1]} target={[0, 0, 0]} />
         <Lightformer intensity={4} position={[6, -4, 1]} scale={[2, 6, 1]} target={[0, 0, 0]} />

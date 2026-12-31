@@ -32,9 +32,10 @@ export interface Model {
 export interface WeaveParams {
   /** Tows passed over before going under: 1 = plain weave, 2 = 2x2 twill. */
   float: 1 | 2;
-  /** Width of one tow (fibre bundle) in mm. */
+  /** Width of one tow (fibre bundle), i.e. the size of one square of the weave, in mm. */
   towWidth: number;
-  angle: 0 | 45;
+  /** Rotation of the weave in degrees, any value. */
+  angle: number;
 }
 
 export interface ReliefParams {
@@ -48,7 +49,7 @@ export interface ReliefParams {
   fade: number;
 }
 
-/** Walls thinner than this (two 0.4 mm extrusion lines) are likely to print badly. */
+/** The relief never carves a wall thinner than this (two 0.4 mm extrusion lines). */
 export const MIN_WALL = 0.8;
 
 export interface BakedBody {
@@ -59,6 +60,8 @@ export interface BakedBody {
   faceRegion: Uint32Array;
   /** Thinnest material left behind the relief in mm, or null if it could not be measured. */
   wall: number | null;
+  /** True where the full depth would have cut too deep, so the relief was made shallower. */
+  limited: boolean;
 }
 
 export interface MeshData {

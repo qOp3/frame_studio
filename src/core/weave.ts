@@ -11,8 +11,6 @@ export interface WeaveSample {
   across: number;
   /** Index of the visible tow within the tile. */
   tow: number;
-  /** Cells since the visible tow came to the surface. */
-  step: number;
 }
 
 /**
@@ -32,7 +30,7 @@ export function sampleWeave(s: number, t: number, float: WeaveParams['float']): 
   // Rounded tops with a finite slope at the edges: steeper walls would alias in the mesh and the print.
   const crown = 1 - Math.abs(2 * across - 1) ** 2.5;
   const crimp = 1 - Math.abs(2 * along - 1) ** (2 * float + 1);
-  return { height: crown * crimp, warp, across, tow: warp ? i : j, step: warp ? phase : phase - float };
+  return { height: crown * crimp, warp, across, tow: warp ? i : j };
 }
 
 export interface WeaveTextures {

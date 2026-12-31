@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { sampleUrl } from './samples';
 import { useStudio } from './store';
 import { Panel } from './ui/Panel';
+import { StatusBar } from './ui/StatusBar';
 import { Viewer } from './viewer/Viewer';
 
 export function App() {
@@ -11,7 +12,10 @@ export function App() {
   return (
     <>
       <Panel />
-      <main><Viewer /></main>
+      <main>
+        <div className="view"><Viewer /></div>
+        <StatusBar />
+      </main>
     </>
   );
 }

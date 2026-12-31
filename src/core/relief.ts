@@ -1,6 +1,7 @@
-import { edgeKey, faceNormals, normalize, vertex } from './mesh';
+import { dot, edgeKey, faceNormals, normalize, sub, vertex } from './mesh';
+import { createRaycaster } from './raycast';
 import { slice, triangulate, type Face, type FaceMesh } from './slice';
-import type { Body, MeshData, ReliefParams, Vec3, WeaveParams } from './types';
+import { MIN_WALL, type Body, type MeshData, type ReliefParams, type Vec3, type WeaveParams } from './types';
 import { toTileSpace, unwrap } from './unwrap';
 import { sampleWeave } from './weave';
 
@@ -15,6 +16,8 @@ export interface Relief extends MeshData {
   source: Uint32Array;
   /** Smoothing group per triangle: one per visible stretch of tow, one per untouched region. */
   group: Int32Array;
+  /** True if the relief had to be made shallower somewhere to keep the wall printable. */
+  limited: boolean;
 }
 
 /**
@@ -29,12 +32,17 @@ export function bakeRelief(body: Body, selected: Uint8Array, weave: WeaveParams,
   const area = body.regions.length ? selectedArea(body, selected) : 0;
   if ((area / cellSize ** 2) * 3 > MAX_TRIANGLES) throw new Error('三角面过多，请增大网格精度数值');
 
+  const smooth = smoothNormals(body);
   const tile = toTileSpace(unwrap(body, selected), weave);
   let mesh: FaceMesh = {
     positions: Array.from(body.positions),
     faces: Array.from(selected, (_, f) => ({
       loop: [0, 1, 2].map((k) => body.indices[f * 3 + k]),
-      attributes: [0, 1].map((axis) => [0, 1, 2].map((k) => tile[f * 6 + k * 2 + axis])),
+      // Weave coordinates (2) and the direction to move in (3), interpolated wherever a face is cut.
+      attributes: [
+        ...[0, 1].map((axis) => [0, 1, 2].map((k) => tile[f * 6 + k * 2 + axis])),
+        ...[0, 1, 2].map((axis) => [0, 1, 2].map((k) => smooth[f * 9 + k * 3 + axis])),
+      ],
       source: f,
     })),
   };
@@ -44,7 +52,7 @@ export function bakeRelief(body: Body, selected: Uint8Array, weave: WeaveParams,
 
   if (relief.fade > 0) {
     // Cut parallel to the border too, so the transition strip is as clean as the grooves.
-    const distance = borderDistance(mesh, isSelected, relief.fade + 2 * cellSize);
+    const distance = borderDistance(mesh, isSelected, body, relief.fade + 2 * cellSize);
     const known = new Map<number, number>();
     const level = (v: number) => {
       let d = known.get(v);
@@ -54,32 +62,65 @@ export function bakeRelief(body: Body, selected: Uint8Array, weave: WeaveParams,
     mesh = slice(mesh, (face) => (isSelected(face) ? face.loop.map(level) : null), FADE_STEPS);
   }
 
-  const heights = displacedHeights(mesh, isSelected, weave, relief);
+  const groups = towGroups(mesh, isSelected, body, weave.float);
   const indices: number[] = [];
   const source: number[] = [];
   const group: number[] = [];
-  for (const face of mesh.faces) {
-    const id = isSelected(face) ? -1 - towAt(face, weave.float) : body.faceRegion[face.source];
+  mesh.faces.forEach((face, i) =>
     triangulate(face.loop, mesh.positions, (a, b, c) => {
       indices.push(a, b, c);
       source.push(face.source);
-      group.push(id);
-    });
-  }
-  const positions = displace(mesh.positions, indices, (t) => selected[source[t]] === 1, heights);
-  return { positions, indices: new Uint32Array(indices), source: new Uint32Array(source), group: new Int32Array(group) };
+      group.push(groups[i]);
+    }),
+  );
+
+  const normals = moveDirections(mesh, isSelected);
+  const offset = weaveOffsets(mesh, isSelected, body, weave, relief);
+  const limited = relief.direction === 'in' && keepWalls(body, mesh, isSelected, normals, offset);
+  const positions = new Float32Array(mesh.positions);
+  for (let v = 0; v < offset.length; v++)
+    if (offset[v]) for (let k = 0; k < 3; k++) positions[v * 3 + k] = mesh.positions[v * 3 + k] + normals[v * 3 + k] * offset[v];
+  return {
+    positions,
+    indices: new Uint32Array(indices),
+    source: new Uint32Array(source),
+    group: new Int32Array(group),
+    limited,
+  };
 }
 
-/** Number of the visible tow stretch a face lies on. Only has to differ between neighbours. */
-function towAt(face: Face, float: WeaveParams['float']) {
-  const [s, t] = face.attributes.map((a) => (a.reduce((sum, x) => sum + x, 0) / a.length) * 2 * float);
-  let [i, j] = [Math.floor(s), Math.floor(t)];
-  const { warp, step } = sampleWeave(s / (2 * float), t / (2 * float), float);
-  // Step back to where this stretch surfaces, so all its cells get the same number.
-  if (warp) j -= step;
-  else i -= step;
-  const wrap = (x: number) => ((x % 1024) + 1024) % 1024;
-  return (wrap(i) * 1024 + wrap(j)) * 2 + (warp ? 1 : 0);
+/**
+ * Smoothing group per face: selected faces belong together until a groove separates them,
+ * so each visible stretch of tow is shaded as one smooth surface.
+ */
+function towGroups(mesh: FaceMesh, isSelected: (f: Face) => boolean, body: Body, float: WeaveParams['float']) {
+  const vertexCount = mesh.positions.length / 3;
+  const parent = mesh.faces.map((_, i) => i);
+  const find = (i: number) => {
+    while (parent[i] !== i) i = parent[i] = parent[parent[i]];
+    return i;
+  };
+  const height = (s: number, t: number) => sampleWeave(s, t, float).height;
+  const seen = new Map<number, number>();
+  mesh.faces.forEach((face, i) => {
+    if (!isSelected(face)) return;
+    const [s, t] = face.attributes;
+    face.loop.forEach((v, k) => {
+      const m = (k + 1) % face.loop.length;
+      const key = edgeKey(v, face.loop[m], vertexCount);
+      const other = seen.get(key);
+      if (other === undefined) {
+        seen.set(key, i);
+        return;
+      }
+      if (body.faceRegion[face.source] !== body.faceRegion[mesh.faces[other].source]) return;
+      const FLOOR = 1e-3;
+      const groove =
+        height(s[k], t[k]) < FLOOR && height(s[m], t[m]) < FLOOR && height((s[k] + s[m]) / 2, (t[k] + t[m]) / 2) < FLOOR;
+      if (!groove) parent[find(i)] = find(other);
+    });
+  });
+  return mesh.faces.map((face, i) => (isSelected(face) ? -1 - find(i) : body.faceRegion[face.source]));
 }
 
 function selectedArea(body: Body, selected: Uint8Array) {
@@ -88,10 +129,10 @@ function selectedArea(body: Body, selected: Uint8Array) {
 }
 
 /** Signed offset along the surface normal per vertex, in mm. */
-function displacedHeights(mesh: FaceMesh, isSelected: (f: Face) => boolean, weave: WeaveParams, relief: ReliefParams) {
+function weaveOffsets(mesh: FaceMesh, isSelected: (f: Face) => boolean, body: Body, weave: WeaveParams, relief: ReliefParams) {
   const offset = new Float64Array(mesh.positions.length / 3);
   const done = new Uint8Array(offset.length);
-  const distance = borderDistance(mesh, isSelected, Math.max(relief.fade, 1e-6));
+  const distance = borderDistance(mesh, isSelected, body, Math.max(relief.fade, 1e-6));
   for (const face of mesh.faces) {
     if (!isSelected(face)) continue;
     face.loop.forEach((v, i) => {
@@ -106,40 +147,89 @@ function displacedHeights(mesh: FaceMesh, isSelected: (f: Face) => boolean, weav
   return offset;
 }
 
-function displace(positions: number[], indices: number[], isSelected: (t: number) => boolean, offset: Float64Array) {
-  const { normals, areas } = faceNormals(positions, indices);
-  const direction = new Float64Array(positions.length);
-  for (let c = 0; c < indices.length; c++) {
-    const t = Math.floor(c / 3);
-    if (!isSelected(t)) continue;
-    for (let k = 0; k < 3; k++) direction[indices[c] * 3 + k] += normals[t][k] * areas[t];
+/** Reduce inward offsets wherever they would leave less than MIN_WALL of material. Returns whether any were. */
+function keepWalls(body: Body, mesh: FaceMesh, isSelected: (f: Face) => boolean, normals: Float64Array, offset: Float64Array) {
+  const cast = createRaycaster(body);
+  const allowed = new Float64Array(offset.length).fill(NaN);
+  const room = (v: number) => {
+    if (Number.isNaN(allowed[v])) {
+      const inward = vertex(normals, v).map((x) => -x) as Vec3;
+      allowed[v] = Math.max(0, (cast(vertex(mesh.positions, v), inward) ?? Infinity) - MIN_WALL);
+    }
+    return allowed[v];
+  };
+  const limit = new Float64Array(offset.length).fill(Infinity);
+  for (const face of mesh.faces) {
+    if (!isSelected(face)) continue;
+    // The whole face obeys its thinnest corner, so a pocket between two vertices is not missed.
+    const least = Math.min(...face.loop.map((v) => (offset[v] ? room(v) : Infinity)));
+    for (const v of face.loop) limit[v] = Math.min(limit[v], least);
   }
-  const out = new Float32Array(positions);
+  let limited = false;
   for (let v = 0; v < offset.length; v++) {
-    if (!offset[v]) continue;
-    const n = normalize(vertex(direction, v));
-    for (let k = 0; k < 3; k++) out[v * 3 + k] = positions[v * 3 + k] + n[k] * offset[v];
+    if (-offset[v] <= limit[v]) continue;
+    offset[v] = -limit[v];
+    limited = true;
+  }
+  return limited;
+}
+
+/**
+ * Normals per face corner, averaged over the faces of the same region around that corner.
+ * Interpolating them makes neighbouring vertices on a coarsely meshed rounded corner move in
+ * nearly the same direction; with one normal per facet, thin slivers there would flip over.
+ */
+function smoothNormals({ positions, indices, faceRegion }: Body) {
+  const { normals } = faceNormals(positions, indices);
+  const key = (c: number) => indices[c] * (faceRegion.length + 1) + faceRegion[Math.floor(c / 3)];
+  const sums = new Map<number, Vec3>();
+  for (let c = 0; c < indices.length; c++) {
+    const f = Math.floor(c / 3);
+    const corner = vertex(positions, indices[c]);
+    const [a, b] = [1, 2].map((k) => normalize(sub(vertex(positions, indices[f * 3 + ((c - f * 3 + k) % 3)]), corner)));
+    // Weighting by the angle at the corner makes the result independent of the triangulation.
+    const angle = Math.acos(Math.min(1, Math.max(-1, dot(a, b))));
+    const sum = sums.get(key(c)) ?? [0, 0, 0];
+    sums.set(key(c), sum.map((x, i) => x + normals[f][i] * angle) as Vec3);
+  }
+  const out = new Float64Array(indices.length * 3);
+  for (let c = 0; c < indices.length; c++) out.set(normalize(sums.get(key(c))!), c * 3);
+  return out;
+}
+
+/** Unit direction per vertex of the sliced mesh; only set where the surface is selected. */
+function moveDirections(mesh: FaceMesh, isSelected: (f: Face) => boolean) {
+  const out = new Float64Array(mesh.positions.length);
+  for (const face of mesh.faces) {
+    if (!isSelected(face)) continue;
+    face.loop.forEach((v, i) => out.set(normalize([2, 3, 4].map((k) => face.attributes[k][i]) as Vec3), v * 3));
   }
   return out;
 }
 
-/** Distance from a vertex to the edge of the selection, exact up to `reach` and capped there. */
-function borderDistance({ positions, faces }: FaceMesh, isSelected: (f: Face) => boolean, reach: number) {
+/**
+ * Distance from a vertex to the edge of its textured region, exact up to `reach` and capped there.
+ * Edges between two selected regions count too: the crease between wall and top stays as it is,
+ * because carving both sides of it at once would fold the surface over itself.
+ */
+function borderDistance({ positions, faces }: FaceMesh, isSelected: (f: Face) => boolean, body: Body, reach: number) {
   const vertexCount = positions.length / 3;
-  const balance = new Map<number, number>();
+  /** Region on one side of an edge, or -1 once the same region was found on the other side. */
+  const open = new Map<number, number>();
   for (const face of faces) {
     if (!isSelected(face)) continue;
     face.loop.forEach((a, i) => {
       const key = edgeKey(a, face.loop[(i + 1) % face.loop.length], vertexCount);
-      balance.set(key, (balance.get(key) ?? 0) + 1);
+      const region = body.faceRegion[face.source];
+      open.set(key, open.get(key) === region ? -1 : region);
     });
   }
   const onBorder = new Uint8Array(vertexCount);
   const size = Math.max(reach, 0.05);
   const cell = (x: number) => Math.floor(x / size);
   const grid = new Map<string, [Vec3, Vec3][]>();
-  for (const [key, uses] of balance) {
-    if (uses !== 1) continue; // shared by two selected faces: interior
+  for (const [key, region] of open) {
+    if (region === -1) continue; // inside one region
     const ends = [Math.floor(key / vertexCount), key % vertexCount];
     for (const v of ends) onBorder[v] = 1;
     const segment = ends.map((v) => vertex(positions, v)) as [Vec3, Vec3];

@@ -18,13 +18,13 @@ const SNAP = 0.015;
 const snap = (g: number) => (Math.abs(g - Math.round(g)) < SNAP ? Math.round(g) : g);
 
 /**
- * Cut faces along the lines where a scalar field takes integer values (up to `maxLevel`).
+ * Cut faces along the lines where a scalar field takes integer values between `minLevel` and `maxLevel`.
  *
  * `field` returns the value at each corner of a face, or null to leave that face whole.
  * Cut points are collected per edge from both neighbours before any face is rebuilt, so
  * the mesh stays closed even next to uncut faces or where the field jumps between faces.
  */
-export function slice(mesh: FaceMesh, field: (face: Face) => number[] | null, maxLevel = Infinity): FaceMesh {
+export function slice(mesh: FaceMesh, field: (face: Face) => number[] | null, maxLevel = Infinity, minLevel = -Infinity): FaceMesh {
   const { positions, faces } = mesh;
   const vertexCount = positions.length / 3;
   const out = positions.slice();
@@ -40,7 +40,7 @@ export function slice(mesh: FaceMesh, field: (face: Face) => number[] | null, ma
       const [a, b] = loop[i] < loop[j] ? [i, j] : [j, i];
       const span = g[b] - g[a];
       const top = Math.min(maxLevel, Math.ceil(Math.max(g[a], g[b])) - 1);
-      for (let level = Math.floor(Math.min(g[a], g[b])) + 1; level <= top; level++) {
+      for (let level = Math.max(minLevel, Math.floor(Math.min(g[a], g[b])) + 1); level <= top; level++) {
         const at = (level - g[a]) / span;
         const key = edgeKey(loop[a], loop[b], vertexCount);
         let list = cuts.get(key);
@@ -78,7 +78,7 @@ export function slice(mesh: FaceMesh, field: (face: Face) => number[] | null, ma
         if (g) values.push(snap(g[i] + (g[j] - g[i]) * t));
       }
     }
-    if (g) splitBands(full, values, maxLevel, result);
+    if (g) splitBands(full, values, maxLevel, minLevel, result);
     else result.push(full);
   });
   return { positions: out, faces: result };
@@ -90,7 +90,7 @@ export function slice(mesh: FaceMesh, field: (face: Face) => number[] | null, ma
  * new edge even when several corners lie on the level. A level the outline crosses more than
  * twice (possible when the field is not linear) is skipped.
  */
-function splitBands(face: Face, values: number[], maxLevel: number, out: Face[]) {
+function splitBands(face: Face, values: number[], maxLevel: number, minLevel: number, out: Face[]) {
   const pick = (corners: number[]): Face => ({
     loop: corners.map((i) => face.loop[i]),
     attributes: face.attributes.map((a) => corners.map((i) => a[i])),
@@ -98,7 +98,7 @@ function splitBands(face: Face, values: number[], maxLevel: number, out: Face[])
   });
   let rest = values.map((_, i) => i);
   const last = Math.min(maxLevel, Math.ceil(Math.max(...values)) - 1);
-  for (let level = Math.floor(Math.min(...values)) + 1; level <= last; level++) {
+  for (let level = Math.max(minLevel, Math.floor(Math.min(...values)) + 1); level <= last; level++) {
     const n = rest.length;
     const below = (k: number) => values[rest[k % n]] < level;
     const leaves: number[] = [];

@@ -85,22 +85,38 @@ function projectFace(f: number, n: Vec3, positions: Float32Array, indices: Uint3
 }
 
 /**
- * mm -> weave tile coordinates (1 unit = one full repeat of the weave). On closed walls
- * u is stretched very slightly so a whole number of repeats fits and no seam shows.
+ * mm -> weave tile coordinates (1 unit = one full repeat of the weave).
+ *
+ * On a closed wall the pattern must meet itself after one lap. The weave looks the same when
+ * shifted by (a, b) tows with a + b a multiple of 2 * float, so the lap is mapped onto the
+ * nearest such shift. That turns and scales the pattern by well under a percent, for any angle.
  */
 export function toTileSpace({ uv, loop }: Unwrap, weave: WeaveParams): Float32Array {
-  const tile = 2 * weave.float * weave.towWidth;
-  const alongU = weave.angle === 45 ? tile * Math.SQRT2 : tile;
-  const c = Math.cos((weave.angle * Math.PI) / 180);
-  const s = Math.sin((weave.angle * Math.PI) / 180);
+  const n = 2 * weave.float;
+  const angle = (weave.angle * Math.PI) / 180;
+  // Turning and scaling as one complex factor, in tows per mm.
+  const ideal = [Math.cos(angle) / weave.towWidth, -Math.sin(angle) / weave.towWidth];
+  const fitted = new Map<number, number[]>([[0, ideal]]);
   const out = new Float32Array(uv.length);
   for (let i = 0; i < uv.length; i += 2) {
     const length = loop[Math.floor(i / 6)];
-    const fit = length ? (Math.max(1, Math.round(length / alongU)) * alongU) / length : 1;
-    const u = uv[i] * fit;
-    const v = uv[i + 1];
-    out[i] = (u * c + v * s) / tile;
-    out[i + 1] = (-u * s + v * c) / tile;
+    let factor = fitted.get(length);
+    if (!factor) fitted.set(length, (factor = nearestShift(ideal[0] * length, ideal[1] * length, n).map((x) => x / length)));
+    const [re, im] = factor;
+    out[i] = (uv[i] * re - uv[i + 1] * im) / n;
+    out[i + 1] = (uv[i] * im + uv[i + 1] * re) / n;
   }
   return out;
+}
+
+/** Closest whole-tow shift (a, b), other than none, that maps the weave onto itself. */
+function nearestShift(x: number, y: number, n: number): [number, number] {
+  let best: [number, number] = [n, 0];
+  let bestDistance = Infinity;
+  for (let a = Math.round(x) - n; a <= Math.round(x) + n; a++) {
+    const b = Math.round((y + a) / n) * n - a;
+    const distance = Math.hypot(a - x, b - y);
+    if ((a || b) && distance < bestDistance) [best, bestDistance] = [[a, b], distance];
+  }
+  return best;
 }

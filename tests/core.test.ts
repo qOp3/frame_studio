@@ -3,11 +3,12 @@ import { describe, expect, it } from 'vitest';
 import { writeStl } from '../src/core/export';
 import { importModel } from '../src/core/import';
 import { edgeFaces, faceNormals, vertex } from '../src/core/mesh';
+import { createRaycaster } from '../src/core/raycast';
 import { bakeRelief } from '../src/core/relief';
-import { outerSideRegions } from '../src/core/segment';
+import { outerSideRegions, topRegions } from '../src/core/segment';
 import { selectionMask } from '../src/core/selection';
 import { thinnestWall } from '../src/core/thickness';
-import type { MeshData, ReliefParams, WeaveParams } from '../src/core/types';
+import { MIN_WALL, type MeshData, type ReliefParams, type Vec3, type WeaveParams } from '../src/core/types';
 import { toTileSpace, unwrap } from '../src/core/unwrap';
 import { sampleWeave } from '../src/core/weave';
 
@@ -85,7 +86,7 @@ describe('unwrap', () => {
     });
   });
   it('gives every shared vertex the same weave height, including across the seam', () => {
-    for (const params of [weave, { ...weave, angle: 0 }, { ...weave, float: 1 }] as WeaveParams[]) {
+    for (const params of [weave, { ...weave, angle: 0 }, { ...weave, angle: 17 }, { ...weave, angle: 128, towWidth: 3.7 }, { ...weave, float: 1 }] as WeaveParams[]) {
       const tile = toTileSpace(flat, params);
       const seen = new Map<number, number[]>();
       mask.forEach((on, f) => {
@@ -95,14 +96,13 @@ describe('unwrap', () => {
           const st = [tile[f * 6 + k * 2], tile[f * 6 + k * 2 + 1]];
           const first = seen.get(v);
           if (!first) seen.set(v, st);
-          else for (const i of [0, 1]) {
-            const d = st[i] - first[i];
-            // The recess in the thumb notch makes a hole in the wall whose upper and lower rims
-            // differ by 0.31 mm in length, so no exact unwrap exists there.
-            const [x, y] = vertex(frame.positions, v);
-            const inNotch = x > 35 && x < 47.5 && y < -2;
-            const limitMm = inNotch ? 0.35 : 0.02;
-            expect(Math.abs(d - Math.round(d)) * 2 * params.float * params.towWidth).toBeLessThan(limitMm);
+          else {
+            // The weave looks the same after a shift by whole tows that add up to a full repeat.
+            const n = 2 * params.float;
+            const [da, db] = [0, 1].map((i) => (st[i] - first[i]) * n);
+            expect(Math.abs(da - Math.round(da)) * params.towWidth).toBeLessThan(0.02);
+            expect(Math.abs(db - Math.round(db)) * params.towWidth).toBeLessThan(0.02);
+            expect(Math.abs((Math.round(da) + Math.round(db)) % n)).toBe(0);
           }
         }
       });
@@ -110,7 +110,68 @@ describe('unwrap', () => {
   });
 });
 
+describe.each(['bottom', 'top'])('clip and top of %s', (name) => {
+  const body = load(`public/samples/${name}.obj`).bodies[1];
+  const chosen = selectionMask(body, [...outerSideRegions(body), ...topRegions(body)]);
+  const centre = (f: number) =>
+    [0, 1, 2].map((i) => [0, 1, 2].reduce((sum, k) => sum + vertex(body.positions, body.indices[f * 3 + k])[i], 0) / 3);
+  it('keeps the mesh closed after splitting', () => expect(openEdges(body)).toBe(0));
+  it('covers the highest flat face', () => {
+    const { areas } = faceNormals(body.positions, body.indices);
+    const top = topRegions(body);
+    expect(top).toHaveLength(1);
+    const covered = areas.reduce((sum, a, f) => sum + (body.faceRegion[f] === top[0] ? a : 0), 0);
+    expect(covered).toBeGreaterThan(700);
+  });
+  it('leaves the clip without texture', () => {
+    // bottom: the thumb recess (y > -4 within the notch). top: the tab beyond y = -2.3.
+    let clipFaces = 0;
+    chosen.forEach((on, f) => {
+      const [x, y, z] = centre(f);
+      const isClip = name === 'bottom' ? x > 35.2 && x < 47.1 && y > -3.99 && y < -2.5 && z > 4 && z < 7 : y < -2.0;
+      if (!isClip) return;
+      clipFaces++;
+      expect(on).toBe(0);
+    });
+    expect(clipFaces).toBeGreaterThan(5);
+  });
+  it('stays watertight and keeps the minimum wall', () => {
+    for (const w of [weave, { ...weave, angle: 17, towWidth: 6 }]) {
+      const out = bakeRelief(body, chosen, w, { ...relief, depth: 0.6 });
+      expect(openEdges(out)).toBe(0);
+      // Measured along the original normals: rays from the sloped sides of a groove would
+      // hit the neighbouring slope instead of the back of the wall.
+      const original = faceNormals(body.positions, body.indices).normals;
+      const carved = faceNormals(out.positions, out.indices);
+      const cast = createRaycaster(body);
+      let thinned = 0;
+      let flipped = 0;
+      out.source.forEach((f, t) => {
+        if (!chosen[f] || carved.areas[t] < 1e-6) return;
+        const n = original[f];
+        if (n[0] * carved.normals[t][0] + n[1] * carved.normals[t][1] + n[2] * carved.normals[t][2] <= 0) flipped++;
+        const c = [0, 1, 2].map((i) => [0, 1, 2].reduce((sum, k) => sum + vertex(out.positions, out.indices[t * 3 + k])[i], 0) / 3);
+        const back = n.map((x) => -x) as Vec3;
+        const left = cast(c as Vec3, back) ?? Infinity;
+        const depth = cast(c as Vec3, n) ?? 0;
+        if (depth > 0.01 && left < MIN_WALL - 0.03) thinned++;
+      });
+      expect(flipped).toBe(0);
+      expect(thinned).toBe(0);
+    }
+  });
+});
+
 describe('weave', () => {
+  it('looks the same after a whole-tow shift that adds up to a repeat', () => {
+    for (const float of [1, 2] as const) {
+      const n = 2 * float;
+      for (let i = 0; i < 200; i++) {
+        const [s, t] = [i * 0.0137, i * 0.0291];
+        expect(sampleWeave(s + 1 / n, t + (n - 1) / n, float).height).toBeCloseTo(sampleWeave(s, t, float).height, 6);
+      }
+    }
+  });
   it('stays in range and repeats with period 1', () => {
     for (const float of [1, 2] as const)
       for (let i = 0; i < 400; i++) {
