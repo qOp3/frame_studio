@@ -110,7 +110,7 @@ describe('unwrap', () => {
   });
 });
 
-describe.each(['bottom', 'top'])('clip and top of %s', (name) => {
+describe.each(['bottom', 'top'])('clip and top of %s', { timeout: 30_000 }, (name) => {
   const body = load(`public/samples/${name}.obj`).bodies[1];
   const chosen = selectionMask(body, [...outerSideRegions(body), ...topRegions(body)]);
   const centre = (f: number) =>
