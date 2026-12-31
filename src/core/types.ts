@@ -36,6 +36,8 @@ export interface WeaveParams {
   towWidth: number;
   /** Rotation of the weave in degrees, any value. */
   angle: number;
+  /** Moves the pattern on top faces only, in mm: along the rim, and inwards across it. */
+  topShift: { along: number; across: number };
 }
 
 export interface ReliefParams {

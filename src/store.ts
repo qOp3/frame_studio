@@ -97,7 +97,7 @@ export const useStudio = create<State>((set, get) => {
     model: null,
     selection: [],
     hidden: [],
-    weave: { float: 2, towWidth: 2.5, angle: 45 },
+    weave: { float: 2, towWidth: 2.5, angle: 45, topShift: { along: 0, across: 0 } },
     look: { tint: '#ffffff', gloss: 1 },
     // Sized for a 0.4 mm nozzle; finer weaves get lost in the extrusion width.
     relief: { depth: 0.3, direction: 'in', edge: 0.3, fade: 0.4 },

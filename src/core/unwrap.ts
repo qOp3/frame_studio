@@ -1,4 +1,5 @@
 import { UP, cross, dot, faceNeighbours, faceNormals, normalize, sub, vertex } from './mesh';
+import { findRim, rimCoordinates, type Rim } from './rim';
 import type { Body, Vec3, WeaveParams } from './types';
 
 export interface Unwrap {
@@ -6,6 +7,8 @@ export interface Unwrap {
   uv: Float32Array;
   /** Per triangle: length of the closed loop its wall forms, or 0 if the wall is open. */
   loop: Float32Array;
+  /** Per triangle: 1 if it belongs to a top face, whose pattern can be shifted. */
+  top: Uint8Array;
 }
 
 /**
@@ -14,6 +17,9 @@ export interface Unwrap {
  * Walls: v is the height and u the distance walked around the perimeter, so the pattern
  * runs through corners without stretching. u is propagated from face to face; arriving
  * back at a visited face with a different u reveals the loop length.
+ *
+ * Flat rings (the top of a frame): u follows the outer outline and v runs inwards, continuing
+ * the pattern of the wall below if that is selected too.
  *
  * Everything else: projected along the dominant axis.
  */
@@ -36,6 +42,7 @@ export function unwrap(body: Body, selected: Uint8Array): Unwrap {
     }
   };
 
+  const top = Uint8Array.from(faceRegion, (r, f) => (selected[f] && regions[r].kind === 'top' ? 1 : 0));
   const visited = new Uint8Array(count);
   for (let seed = 0; seed < count; seed++) {
     if (!selected[seed] || visited[seed]) continue;
@@ -71,7 +78,52 @@ export function unwrap(body: Body, selected: Uint8Array): Unwrap {
     }
     if (Number.isFinite(loopLength)) for (const f of component) loop[f] = loopLength;
   }
-  return { uv, loop };
+  placeRims(body, selected, uv, loop);
+  return { uv, loop, top };
+}
+
+function placeRims(body: Body, selected: Uint8Array, uv: Float32Array, loop: Float32Array) {
+  const { positions, indices, faceRegion, regions } = body;
+  const rims = new Map<number, Rim | null>();
+  const place = new Map<number, { stretch: number; offset: number; length: number }>();
+  faceRegion.forEach((r, f) => {
+    if (!selected[f] || regions[r].kind !== 'top') return;
+    let rim = rims.get(r);
+    if (rim === undefined) {
+      rims.set(r, (rim = findRim(body, r)));
+      if (rim) place.set(r, matchWall(rim, body, selected, uv, loop));
+    }
+    if (!rim) return;
+    const { stretch, offset, length } = place.get(r)!;
+    const corners = [0, 1, 2].map((k) => vertex(positions, indices[f * 3 + k]));
+    const middle = [0, 1].map((i) => (corners[0][i] + corners[1][i] + corners[2][i]) / 3);
+    const centre = rimCoordinates(rim, middle[0], middle[1]).along;
+    corners.forEach(([x, y, z], k) => {
+      const { along, depth } = rimCoordinates(rim, x, y);
+      // Stay on the same lap as the rest of the triangle where the outline starts over.
+      const lap = Math.round((centre - along) / rim.length) * rim.length;
+      uv[f * 6 + k * 2] = (along + lap) * stretch + offset;
+      uv[f * 6 + k * 2 + 1] = z + depth;
+    });
+    loop[f] = length;
+  });
+}
+
+/** Line the rim up with the closed wall under it, so the pattern runs over the edge. */
+function matchWall(rim: Rim, { positions, indices, faceRegion, regions }: Body, selected: Uint8Array, uv: Float32Array, loop: Float32Array) {
+  const reference = rim.corners[0];
+  let best = { distance: 1, u: 0, length: 0 };
+  selected.forEach((on, f) => {
+    if (!on || !loop[f] || regions[faceRegion[f]].kind !== 'side' || Math.abs(loop[f] / rim.length - 1) > 0.03) return;
+    for (let k = 0; k < 3; k++) {
+      const [x, y] = vertex(positions, indices[f * 3 + k]);
+      const distance = Math.hypot(x - reference[0], y - reference[1]);
+      if (distance < best.distance) best = { distance, u: uv[f * 6 + k * 2], length: loop[f] };
+    }
+  });
+  return best.length
+    ? { stretch: best.length / rim.length, offset: best.u, length: best.length }
+    : { stretch: 1, offset: 0, length: rim.length };
 }
 
 function projectFace(f: number, n: Vec3, positions: Float32Array, indices: Uint32Array, uv: Float32Array) {
@@ -91,7 +143,7 @@ function projectFace(f: number, n: Vec3, positions: Float32Array, indices: Uint3
  * shifted by (a, b) tows with a + b a multiple of 2 * float, so the lap is mapped onto the
  * nearest such shift. That turns and scales the pattern by well under a percent, for any angle.
  */
-export function toTileSpace({ uv, loop }: Unwrap, weave: WeaveParams): Float32Array {
+export function toTileSpace({ uv, loop, top }: Unwrap, weave: WeaveParams): Float32Array {
   const n = 2 * weave.float;
   const angle = (weave.angle * Math.PI) / 180;
   // Turning and scaling as one complex factor, in tows per mm.
@@ -99,12 +151,15 @@ export function toTileSpace({ uv, loop }: Unwrap, weave: WeaveParams): Float32Ar
   const fitted = new Map<number, number[]>([[0, ideal]]);
   const out = new Float32Array(uv.length);
   for (let i = 0; i < uv.length; i += 2) {
-    const length = loop[Math.floor(i / 6)];
+    const f = Math.floor(i / 6);
+    const length = loop[f];
+    const u = uv[i] - (top[f] ? weave.topShift.along : 0);
+    const v = uv[i + 1] - (top[f] ? weave.topShift.across : 0);
     let factor = fitted.get(length);
     if (!factor) fitted.set(length, (factor = nearestShift(ideal[0] * length, ideal[1] * length, n).map((x) => x / length)));
     const [re, im] = factor;
-    out[i] = (uv[i] * re - uv[i + 1] * im) / n;
-    out[i + 1] = (uv[i] * im + uv[i + 1] * re) / n;
+    out[i] = (u * re - v * im) / n;
+    out[i + 1] = (u * im + v * re) / n;
   }
   return out;
 }

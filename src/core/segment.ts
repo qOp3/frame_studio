@@ -1,5 +1,6 @@
 import { UP, dot, edgeFaces, faceNormals, sub, vertex } from './mesh';
 import { createRaycaster } from './raycast';
+import { mitreRims } from './rim';
 import { slice, triangulate, type FaceMesh } from './slice';
 import type { Body, Region, RegionKind, Vec3 } from './types';
 
@@ -68,7 +69,7 @@ export function segment(name: string, positions: Float32Array, indices: Uint32Ar
     return id;
   });
   for (const r of regions) r.outer = openArea[r.id] > r.area / 2;
-  return separateTabs({ name, positions, indices, faceRegion, regions });
+  return mitreRims(separateTabs({ name, positions, indices, faceRegion, regions }));
 }
 
 function isInward(f: number, g: number, positions: Float32Array, indices: Uint32Array, normal: Vec3) {

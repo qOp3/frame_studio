@@ -36,7 +36,7 @@ const barycentric = (p: number[], a: number[], b: number[], c: number[]) => {
 const openEdges = (m: MeshData) =>
   [...edgeFaces(m.indices, m.positions.length / 3).values()].filter((f) => f.length !== 2).length;
 
-const weave: WeaveParams = { float: 2, towWidth: 2, angle: 45 };
+const weave: WeaveParams = { float: 2, towWidth: 2, angle: 45, topShift: { along: 0, across: 0 } };
 const relief: ReliefParams = { depth: 0.2, direction: 'in', edge: 0.3, fade: 0.4 };
 
 const model = load('public/samples/bottom.obj');
@@ -159,6 +159,54 @@ describe.each(['bottom', 'top'])('clip and top of %s', { timeout: 30_000 }, (nam
       expect(flipped).toBe(0);
       expect(thinned).toBe(0);
     }
+  });
+});
+
+describe.each(['bottom', 'top'])('pattern on the top rim of %s', (name) => {
+  const body = load(`public/samples/${name}.obj`).bodies[1];
+  const [top] = topRegions(body);
+  const both = selectionMask(body, [...outerSideRegions(body), top]);
+  const flat = unwrap(body, both);
+  const height = (tile: Float32Array, f: number, k: number) => sampleWeave(tile[f * 6 + k * 2], tile[f * 6 + k * 2 + 1], 2).height;
+
+  it('is continuous all the way round', () => {
+    const tile = toTileSpace(flat, { ...weave, angle: 30 });
+    const seen = new Map<number, number>();
+    let shared = 0;
+    body.faceRegion.forEach((r, f) => {
+      if (r !== top) return;
+      for (let k = 0; k < 3; k++) {
+        const v = body.indices[f * 3 + k];
+        const h = height(tile, f, k);
+        if (seen.has(v)) shared++;
+        expect(Math.abs(h - (seen.get(v) ?? h))).toBeLessThan(0.02);
+        seen.set(v, h);
+      }
+    });
+    expect(shared).toBeGreaterThan(100);
+  });
+  it('is barely stretched', () => {
+    const { areas } = faceNormals(body.positions, body.indices);
+    let bent = 0;
+    let total = 0;
+    body.faceRegion.forEach((r, f) => {
+      if (r !== top) return;
+      total += areas[f];
+      const [a, b, c] = [0, 1, 2].map((k) => [flat.uv[f * 6 + k * 2], flat.uv[f * 6 + k * 2 + 1]]);
+      const laid = Math.abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) / 2;
+      if (Math.abs(laid / areas[f] - 1) > 0.05) bent += areas[f];
+    });
+    expect(bent / total).toBeLessThan(0.08); // only the rounded corners
+  });
+  it('moves with the shift while the wall stays', () => {
+    const before = toTileSpace(flat, weave);
+    const after = toTileSpace(flat, { ...weave, topShift: { along: 0.7, across: 0.4 } });
+    body.faceRegion.forEach((r, f) => {
+      if (!both[f]) return;
+      const moved = Math.hypot(after[f * 6] - before[f * 6], after[f * 6 + 1] - before[f * 6 + 1]) * 4 * weave.towWidth;
+      if (r === top) expect(moved).toBeCloseTo(Math.hypot(0.7, 0.4), 1);
+      else expect(moved).toBe(0);
+    });
   });
 });
 

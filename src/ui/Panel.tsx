@@ -48,6 +48,7 @@ export function Panel() {
   const { model, weave, relief, look } = s;
   const selected = s.selection.flat().length;
   const area = model?.bodies.reduce((sum, b, i) => sum + s.selection[i].reduce((a, r) => a + b.regions[r].area, 0), 0) ?? 0;
+  const topSelected = model?.bodies.some((b, i) => s.selection[i].some((r) => b.regions[r].kind === 'top'));
   const stem = model?.name.replace(/\.\w+$/, '') ?? 'model';
   const fail = (e: unknown) => useStudio.setState({ error: e instanceof Error ? e.message : String(e) });
 
@@ -103,6 +104,14 @@ export function Panel() {
         <Slider label="边缘过渡" value={relief.fade} min={0} max={2} step={0.1} unit=" mm" onChange={(fade) => s.setRelief({ fade })} />
         <Slider label="网格精度" value={relief.edge} min={0.15} max={1} step={0.05} unit=" mm" onChange={(edge) => s.setRelief({ edge })} />
       </Section>
+
+      {topSelected && (
+        <Section title="顶面纹路位置">
+          <Slider label="沿边移动" value={weave.topShift.along} min={-10} max={10} step={0.1} unit=" mm" onChange={(along) => s.setWeave({ topShift: { ...weave.topShift, along } })} />
+          <Slider label="内外移动" value={weave.topShift.across} min={-10} max={10} step={0.1} unit=" mm" onChange={(across) => s.setWeave({ topShift: { ...weave.topShift, across } })} />
+          <button onClick={() => s.setWeave({ topShift: { along: 0, across: 0 } })} disabled={!weave.topShift.along && !weave.topShift.across}>位置归零</button>
+        </Section>
+      )}
 
       <Section title="碳纤维效果（仅预览）">
         <button onClick={() => s.setView(s.view === 'carbon' ? 'shape' : 'carbon')} disabled={!selected}>
